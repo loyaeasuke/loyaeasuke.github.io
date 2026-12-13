@@ -422,42 +422,86 @@
   var STD_RE = /^s?(?:SCCB|CCB)\s*(?:<=|＜=)?\s*[^\s(（]+\s+(.+?)\s*[(（]\s*1[dD]100\s*(?:<=|＜=)\s*(\d+)\s*[)）]\s*＞\s*(\d+)/;
   var STD_RE_NL = /^s?(?:SCCB|CCB)\s*(?:<=|＜=)?\s*[^\s(（]+\s*[(（]\s*1[dD]100\s*(?:<=|＜=)\s*(\d+)\s*[)）]\s*＞\s*(\d+)/;
 
+  function dieFromText(t) { var m = String(t).match(/[＞>]\s*(\d+)/); return m ? +m[1] : null; }
+  function cbrbInner(text) {
+    var mBr = String(text).match(/[\[［]([^\]］]*)[\]］]/);   // 取第一組 [ … ]
+    var inS = 0, inF = 0;
+    if (mBr) {
+      mBr[1].split(/[,，、\/／]/).forEach(function (s) {
+        var v = classifyVerdict(s.trim());
+        if (v === 'failure' || v === 'fumble') inF++;
+        else if (v) inS++;                         // 成功／特殊／大成功皆計為內含成功
+      });
+    }
+    return { inS: inS, inF: inF };
+  }
+  // 回傳：單筆判定物件；或「重複擲骰（x2 等）」時回傳物件陣列（每次結果各一筆）；無法判讀回 null
   function parseRoll(idx, channel, name, message) {
     if (message.indexOf('＞') === -1 && message.indexOf('>') === -1) return null;
-    var fam = classifyCommand(message);
+    // 去掉開頭的「重複擲骰」前綴（x2 / ×2 / 2x…），才認得出指令家族
+    var repHead = message.match(/^\s*(?:[0-9]+\s*[x×]|[x×]\s*[0-9]+)\s+/i);
+    var body = repHead ? message.slice(repHead[0].length) : message;
+    var fam = classifyCommand(body);
     if (!fam) return null;
-    var parts = message.split('＞'); if (parts.length < 2) parts = message.split('>');
-    var verdict = classifyVerdict(parts[parts.length - 1].trim());
-    if (!verdict) return null;
 
-    var rec = { idx: idx, channel: channel, name: name, family: fam, verdict: verdict,
-                skill: null, target: null, die: null, base: null, psy: false, secret: false, isInitial: false };
+    // CCFolia 會把 x2 的兩次結果放進同一則訊息，並以 #1 #2 … 標記每一次
+    var isRepeat = (body.match(/#\s*\d+/g) || []).length >= 2;
+
+    // 指令層級的共同欄位（skill/target/psy/secret），各次結果共用
+    var info = { family: fam, skill: null, target: null, base: null, psy: false, secret: false, isInitial: false };
     if (fam === 'std') {
-      rec.secret = /^s/i.test(message.trim()); // SCCB / sCCB … S 開頭＝祕密骰
-      rec.psy = isPsy(message);                // 判定文字含「心理學」即算心理學（含 魚/龜/獅子/豬心理學…）
-      var m = message.match(STD_RE);
-      if (m) { rec.skill = m[1].trim(); rec.target = +m[2]; rec.die = +m[3]; }
-      else { var m2 = message.match(STD_RE_NL); if (m2) { rec.skill = ''; rec.target = +m2[1]; rec.die = +m2[2]; } }
-      if (rec.skill !== null && rec.target !== null) {
-        rec.base = baseSkill(rec.skill);
-        if (rec.base && rec.target === INIT[rec.base]) rec.isInitial = true;
+      info.secret = /^s/i.test(body.trim());   // SCCB / sCCB … S 開頭＝祕密骰
+      info.psy = isPsy(message);               // 判定文字含「心理學」即算心理學（含 魚/龜/獅子/豬心理學…）
+      var header = isRepeat ? body.split(/#\s*\d+/)[0] : body;
+      var m = header.match(STD_RE);
+      if (m) { info.skill = m[1].trim(); info.target = +m[2]; }
+      else {
+        var m2 = header.match(STD_RE_NL);
+        if (m2) { info.skill = ''; info.target = +m2[1]; }
+        else {   // 重複擲骰的 header 不含 (1D100<=..)，改由 <=NN 取目標值與技能名
+          var mt = header.match(/(?:<=|＜=)\s*(\d+)/);
+          if (mt) {
+            info.target = +mt[1];
+            info.skill = header.replace(/^s?(?:SCCB|CCB|CC)\s*(?:<=|＜=)?\s*\d*\s*/i, '')
+                               .replace(/[（(].*$/, '').replace(/[＞>].*$/, '').trim();
+          }
+        }
       }
-    } else if (fam === 'cbrb') {
-      // 組合判定：整體結果可能是 成功／部分性成功／失敗；並解析 [子結果1,子結果2…] 內含的成功/失敗數
-      var finalTxt = parts[parts.length - 1].trim();
-      rec.cbrbPartial = /部分/.test(finalTxt);      // 「部分性成功」等
-      var mBr = message.match(/[\[［]([^\]］]*)[\]］]/);   // 取第一組 [ … ]
-      var inS = 0, inF = 0;
-      if (mBr) {
-        mBr[1].split(/[,，、\/／]/).forEach(function (s) {
-          var v = classifyVerdict(s.trim());
-          if (v === 'failure' || v === 'fumble') inF++;
-          else if (v) inS++;                         // 成功／特殊／大成功皆計為內含成功
-        });
+      if (info.skill !== null && info.target !== null) {
+        info.base = baseSkill(info.skill);
+        if (info.base && info.target === INIT[info.base]) info.isInitial = true;
       }
-      rec.cbrbInS = inS; rec.cbrbInF = inF;
     }
-    return rec;
+    function makeRec(verdict, segText) {
+      var rec = { idx: idx, channel: channel, name: name, family: fam, verdict: verdict,
+                  skill: info.skill, target: info.target, die: dieFromText(segText),
+                  base: info.base, psy: info.psy, secret: info.secret, isInitial: info.isInitial,
+                  repeat: isRepeat };
+      if (fam === 'cbrb') {
+        var tail = String(segText).split(/[＞>]/).pop().trim();
+        rec.cbrbPartial = /部分/.test(tail);          // 「部分性成功」等
+        var ci = cbrbInner(segText); rec.cbrbInS = ci.inS; rec.cbrbInF = ci.inF;
+      }
+      return rec;
+    }
+
+    if (isRepeat) {   // 把每一次結果各算成一筆判定（分別計算成功/失敗等）
+      var segs = body.split(/#\s*\d+/).slice(1);   // 丟掉 #1 之前的指令 header
+      var recs = [];
+      segs.forEach(function (seg) {
+        if (seg.indexOf('＞') === -1 && seg.indexOf('>') === -1) return;
+        var parts = seg.split('＞'); if (parts.length < 2) parts = seg.split('>');
+        var v = classifyVerdict(parts[parts.length - 1].trim());
+        if (v) recs.push(makeRec(v, seg));
+      });
+      return recs.length ? recs : null;
+    }
+
+    // 單次擲骰（維持原行為）
+    var p = message.split('＞'); if (p.length < 2) p = message.split('>');
+    var verdict = classifyVerdict(p[p.length - 1].trim());
+    if (!verdict) return null;
+    return makeRec(verdict, message);
   }
 
   function parseLog(htmlText) {
@@ -486,7 +530,10 @@
       channel = channel.replace(/^\[|\]$/g, '').trim();
       if (!name) return;
       var r = parseRoll(idx, channel || '（未命名頻道）', name, message);
-      if (r) { rolls.push(r); idx++; }
+      if (r) {
+        if (Array.isArray(r)) { r.forEach(function (one) { one.idx = idx; rolls.push(one); idx++; }); }
+        else { r.idx = idx; rolls.push(r); idx++; }
+      }
     });
     return rolls;
   }
