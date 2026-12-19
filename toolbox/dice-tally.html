@@ -97,6 +97,8 @@
   .chip .dot { width:7px; height:7px; border-radius:50%; background:var(--border-strong); flex:none; }
   .chip.on .dot { background:var(--accent); }
   .chip .cnum { font-family:"JetBrains Mono",monospace; font-size:13px; color:var(--text-faint); }
+  .chip.dim { opacity:.5; }
+  .chip .otag { font-size:12px; color:var(--text-faint); font-weight:500; }
   .divider-row { border:none; border-top:1px solid var(--border); margin:20px 0; }
 
   /* order (drag) */
@@ -272,6 +274,16 @@
       </div>
       <div class="chips" id="kpChips"></div>
       <p class="detail-hint">勾選的角色，其所有擲骰判定都會併入「KP」一起計算（適合把 NPC／敵人等由 KP 代擲的角色歸給 KP）。取消勾選即還原為原角色。</p>
+    </div></div>
+
+    <!-- SKP designation -->
+    <div class="card"><div class="card-pad">
+      <div class="filter-head">
+        <h3>🎭 指定 SKP 擲骰 <span class="count-pill" id="skpCount"></span></h3>
+        <div class="mini-btns"><button class="mini-btn" id="skpClear">全部取消</button></div>
+      </div>
+      <div class="chips" id="skpChips"></div>
+      <p class="detail-hint">勾選的角色，其所有擲骰判定都會併入「SKP」一起計算（適合副 KP／協力 KP 代擲的角色）。與「指定 KP」互斥：同一角色改選到這裡會自動從 KP 移除。取消勾選即還原為原角色。</p>
     </div></div>
 
     <!-- order -->
@@ -545,6 +557,7 @@
   var chanList = [], charList = [], chCounts = {}, chrCounts = {};
   var origChars = [], origCounts = {};
   var kpChars = new Set();      // 被指定為 KP 的原始角色名
+  var skpChars = new Set();     // 被指定為 SKP 的原始角色名（與 KP 互斥）
   var charOrder = [];
   var groupMode = 'char_channel';
   var sortKey = 'order', sortDir = -1;
@@ -613,11 +626,12 @@
 
   /* ---------- filters ---------- */
   function uniqueSorted(vals) { return Array.from(new Set(vals)).sort(function (a, b) { return a.localeCompare(b, 'zh-Hant'); }); }
-  function effName(name) { return kpChars.has(name) ? 'KP' : name; }
-  function applyKp() {
+  function effName(name) { return kpChars.has(name) ? 'KP' : skpChars.has(name) ? 'SKP' : name; }
+  function applyKp() {   // 套用 KP／SKP 指定：把被指定的角色擲骰改記到 KP／SKP 名下
     EFF = ROLLS.map(function (r) {
-      if (!kpChars.has(r.name)) return r;
-      var c = {}; for (var k in r) c[k] = r[k]; c.name = 'KP'; return c;
+      var en = effName(r.name);
+      if (en === r.name) return r;
+      var c = {}; for (var k in r) c[k] = r[k]; c.name = en; return c;
     });
   }
   function buildFilters() {
@@ -631,6 +645,7 @@
     $('chCount').textContent = chanList.length + ' 個';
     buildChars();
     buildKpPanel();
+    buildSkpPanel();
   }
   function buildChars() {   // 依 EFF（已套用 KP 指定）重建角色相關狀態
     charList = uniqueSorted(EFF.map(function (r) { return r.name; }));
@@ -641,22 +656,27 @@
     renderOrderList();
     $('chrCount').textContent = charList.length + ' 位';
   }
-  function buildKpPanel() {
-    var container = $('kpChips'); container.innerHTML = '';
+  // KP／SKP 指定面板共用（兩組互斥：選進一邊會自動從另一邊移除）
+  function buildDesigPanel(containerId, mySet, otherSet, otherLabel) {
+    var container = $(containerId); container.innerHTML = '';
     origChars.forEach(function (name) {
+      var inOther = otherSet.has(name);
       var el = document.createElement('div');
-      el.className = 'chip' + (kpChars.has(name) ? ' on' : '');
-      el.innerHTML = '<span class="dot"></span>' + escapeHtml(name) + ' <span class="cnum">' + (origCounts[name] || 0) + '</span>';
+      el.className = 'chip' + (mySet.has(name) ? ' on' : '') + (inOther ? ' dim' : '');
+      el.innerHTML = '<span class="dot"></span>' + escapeHtml(name) + ' <span class="cnum">' + (origCounts[name] || 0) + '</span>'
+                   + (inOther ? ' <span class="otag">' + otherLabel + '</span>' : '');
       el.addEventListener('click', function () {
-        kpChars.has(name) ? kpChars.delete(name) : kpChars.add(name);
-        el.classList.toggle('on');
-        applyKp(); buildChars(); updateKpCount(); render();
+        if (mySet.has(name)) { mySet.delete(name); }
+        else { mySet.add(name); otherSet.delete(name); }   // 互斥：移出另一組
+        applyKp(); buildChars(); buildKpPanel(); buildSkpPanel(); render();
       });
       container.appendChild(el);
     });
-    updateKpCount();
   }
+  function buildKpPanel() { buildDesigPanel('kpChips', kpChars, skpChars, 'SKP'); updateKpCount(); }
+  function buildSkpPanel() { buildDesigPanel('skpChips', skpChars, kpChars, 'KP'); updateSkpCount(); }
   function updateKpCount() { $('kpCount').textContent = kpChars.size ? (kpChars.size + ' 位併入 KP') : '未指定'; }
+  function updateSkpCount() { $('skpCount').textContent = skpChars.size ? (skpChars.size + ' 位併入 SKP') : '未指定'; }
   function refreshChips() {
     renderChips($('chChips'), chanList, selCh, chCounts);
     renderChips($('chrChips'), charList, selChr, chrCounts);
@@ -683,7 +703,11 @@
   });
   $('kpClear').addEventListener('click', function () {
     if (!kpChars.size) return;
-    kpChars.clear(); applyKp(); buildChars(); buildKpPanel(); render();
+    kpChars.clear(); applyKp(); buildChars(); buildKpPanel(); buildSkpPanel(); render();
+  });
+  $('skpClear').addEventListener('click', function () {
+    if (!skpChars.size) return;
+    skpChars.clear(); applyKp(); buildChars(); buildKpPanel(); buildSkpPanel(); render();
   });
 
   /* ---------- character order (drag) ---------- */
@@ -1177,7 +1201,7 @@
   });
 
   $('resetBtn').addEventListener('click', function () {
-    ROLLS = []; EFF = []; kpChars.clear(); corrections = {}; $('results').classList.add('hidden'); $('fileMeta').textContent = ''; fileInput.value = '';
+    ROLLS = []; EFF = []; kpChars.clear(); skpChars.clear(); corrections = {}; $('results').classList.add('hidden'); $('fileMeta').textContent = ''; fileInput.value = '';
     $('uploadCard').scrollIntoView({ behavior: 'smooth' });
   });
 
